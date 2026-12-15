@@ -430,6 +430,17 @@ impl Panel for WidgetsPanel {
         Some(TICK_MS)
     }
 
+    fn weather_badge(&self) -> Option<String> {
+        let w = self.report.as_ref()?;
+        let f = weather::fahrenheit(self.units, &w.country);
+        Some(weather::degrees(w.now, f))
+    }
+
+    fn refresh_weather(&mut self, ctx: &mut Ctx) {
+        self.follow(ctx);
+        self.ask(ctx);
+    }
+
     fn on_char(&mut self, c: char, ctx: &mut Ctx) -> bool {
         if !self.field.active() {
             return false;

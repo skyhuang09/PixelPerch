@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     IShellItem, IShellItem2, IShellLinkW, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SHCreateItemFromIDList,
     SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetIDListFromObject, SHGetKnownFolderPath, SIGDN_DESKTOPABSOLUTEPARSING,
-    ShellExecuteExW, ShellLink,
+    ShellExecuteExW, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, Interface, PWSTR, w};
@@ -388,7 +388,18 @@ fn current_path(p: &str) -> String {
 pub fn launch(entry: &str) -> bool {
     let ok = match pin_target(entry) {
         PinTarget::App(id) => launch_app(&id),
-        PinTarget::Path(p) => !p.chars().any(char::is_control) && invoke_item(&current_path(&p)),
+        PinTarget::Path(p) => {
+            if p.chars().any(char::is_control) {
+                false
+            } else {
+                let target = current_path(&p);
+                invoke_item(&target) || {
+                    let h = HSTRING::from(&target);
+                    let r = unsafe { ShellExecuteW(None, w!("open"), &h, None, None, SW_SHOWNORMAL) };
+                    (r.0 as isize) > 32
+                }
+            }
+        }
     };
     if !ok {
         crate::log::debug("taskbar: an app failed to open");

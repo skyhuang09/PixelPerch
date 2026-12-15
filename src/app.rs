@@ -305,12 +305,22 @@ fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: Re
     }
 }
 
-/// The closed island with nothing going on: the time, the day (or what is
+/// The closed island with nothing going on: the time, the day + weather (or what is
 /// left of a running timer), and a dot for unread notifications.
-fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>) {
+fn draw_idle(
+    p: &mut Painter,
+    area: RectF,
+    theme: &crate::config::Theme,
+    dot: Option<crate::panels::StripIndicator>,
+    countdown: Option<String>,
+    weather: Option<String>,
+) {
     let time = clock::clock_text().0;
     let soft_color = if countdown.is_some() { theme.accent } else { theme.subtext };
-    let day = countdown.unwrap_or_else(clock::day_text);
+    let day = countdown.unwrap_or_else(|| match weather {
+        Some(w) => format!("{} · {w}", clock::day_text()),
+        None => clock::day_text(),
+    });
     let bold = TextStyle { size: IDLE_TEXT, weight: 600, color: theme.text, ..TextStyle::default() };
     let soft = TextStyle { size: IDLE_TEXT, color: soft_color, ..TextStyle::default() };
     let mark = match &dot {
@@ -508,6 +518,7 @@ impl App {
         }
         app.apply_autostart();
         app.look_at_wallpaper(false);
+        app.refresh_weather();
         match update::finish() {
             Some(Finished::New) => app.note(GLYPH_UPDATE, tr("Updated"), &trf("This is PixelPerch {}", &[&env!("CARGO_PKG_VERSION")])),
             Some(Finished::Not) => app.push_popup(PopupKind::Error(tr("The update couldn't be put in place. Nothing has changed.").into())),
@@ -981,7 +992,8 @@ impl App {
                 }
                 SizeClass::Idle => {
                     let dot = panels.iter().find_map(|p| p.strip_indicator());
-                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()));
+                    let weather = panels.iter().find_map(|p| p.weather_badge());
+                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()), weather);
                 }
                 SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
@@ -999,7 +1011,8 @@ impl App {
                             LiveMiddle::Title => draw_live_title(p, live_title_area(full), l, &theme),
                             LiveMiddle::Clock => {
                                 let dot = panels.iter().find_map(|p| p.strip_indicator());
-                                draw_idle(p, live_title_area(full), &theme, dot, panels.iter().find_map(|p| p.countdown()));
+                                let weather = panels.iter().find_map(|p| p.weather_badge());
+                                draw_idle(p, live_title_area(full), &theme, dot, panels.iter().find_map(|p| p.countdown()), weather);
                             }
                             LiveMiddle::Empty => {}
                         }
@@ -1075,6 +1088,14 @@ impl App {
     }
 
     /// Gives an event to every panel; redraws if any of them changed.
+    fn refresh_weather(&mut self) {
+        let hwnd = self.tx.hwnd();
+        for p in self.panels.iter_mut() {
+            let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev };
+            p.refresh_weather(&mut ctx);
+        }
+    }
+
     fn route_to_panels(&mut self, e: &AppEvent) {
         let hwnd = self.tx.hwnd();
         let before = self.panels.iter().find_map(|p| p.live()).map(|l| l.color);
@@ -1863,6 +1884,7 @@ impl App {
             }
             WM_TIMER if wparam.0 == TIMER_IDLE => {
                 // The next minute (redrawing sets the timer again).
+                self.refresh_weather();
                 self.redraw();
                 Some(LRESULT(0))
             }
@@ -2557,6 +2579,6 @@ mod tests {
     #[ignore = "a picture for the README"]
     fn picture_closed() {
         let theme = crate::config::Theme::default();
-        crate::ui::painter::shot::clear("closed", 160, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 160.0, h: 30.0 }, &theme, None, None));
+        crate::ui::painter::shot::clear("closed", 196, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 196.0, h: 30.0 }, &theme, None, None, None));
     }
 }

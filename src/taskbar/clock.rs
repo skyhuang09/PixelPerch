@@ -51,10 +51,10 @@ fn date_text() -> String {
     wide_to_string(&buf, n)
 }
 
-/// Today in short, with its weekday ("Mon 7 Dec").
+/// Today in short, with its weekday ("12月15日 周二").
 pub fn day_text() -> String {
     let mut buf = [0u16; 64];
-    let n = unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), None, w!("ddd d MMM"), Some(&mut buf), PCWSTR::null()) };
+    let n = unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), None, w!("M月d日 ddd"), Some(&mut buf), PCWSTR::null()) };
     wide_to_string(&buf, n)
 }
 

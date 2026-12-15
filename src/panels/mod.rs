@@ -212,6 +212,12 @@ pub trait Panel {
     fn countdown(&self) -> Option<String> {
         None
     }
+    /// Current weather temperature (e.g. "12°") for the closed island.
+    fn weather_badge(&self) -> Option<String> {
+        None
+    }
+    /// Refresh weather in the background if stale.
+    fn refresh_weather(&mut self, _ctx: &mut Ctx) {}
     /// Something live to show on the closed island (music playing).
     fn live(&self) -> Option<Live> {
         None
