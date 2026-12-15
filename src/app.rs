@@ -188,6 +188,11 @@ pub struct App {
     /// Opened from the dock: stays open until this tick (ms) or until the
     /// pointer arrives, as it starts far from the island.
     held_until: Option<u64>,
+    /// Independent weather cache for the closed island (works even if Widgets tab is disabled).
+    weather_place: String,
+    weather_report: Option<crate::widgets::weather::Report>,
+    weather_asked: Option<std::time::Instant>,
+    weather_failed: bool,
     brightness: Option<windows::Win32::System::Power::HPOWERNOTIFY>,
     /// The first brightness broadcast after registering is the current value.
     brightness_primed: bool,
@@ -511,6 +516,10 @@ impl App {
             wifi: None,
             volume_keys: None,
             held_until: None,
+            weather_place: String::new(),
+            weather_report: None,
+            weather_asked: None,
+            weather_failed: false,
             brightness: None,
             brightness_primed: false,
             caps_registered: false,
@@ -997,6 +1006,7 @@ impl App {
         // Without a picture there is no colour of its own to take.
         self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
         let clock_on = self.cfg.current.music.clock;
+        let idle_weather = self.weather_badge();
         let panels = &mut self.panels;
         let mut hits = Vec::new();
         let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
@@ -1016,8 +1026,7 @@ impl App {
                 }
                 SizeClass::Idle => {
                     let dot = panels.iter().find_map(|p| p.strip_indicator());
-                    let weather = panels.iter().find_map(|p| p.weather_badge());
-                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()), weather);
+                    draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()), idle_weather.clone());
                 }
                 SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
@@ -1035,8 +1044,7 @@ impl App {
                             LiveMiddle::Title => draw_live_title(p, live_title_area(full), l, &theme),
                             LiveMiddle::Clock => {
                                 let dot = panels.iter().find_map(|p| p.strip_indicator());
-                                let weather = panels.iter().find_map(|p| p.weather_badge());
-                                draw_idle(p, live_title_area(full), &theme, dot, panels.iter().find_map(|p| p.countdown()), weather);
+                                draw_idle(p, live_title_area(full), &theme, dot, panels.iter().find_map(|p| p.countdown()), idle_weather.clone());
                             }
                             LiveMiddle::Empty => {}
                         }
@@ -1112,11 +1120,27 @@ impl App {
     }
 
     /// Gives an event to every panel; redraws if any of them changed.
+    fn weather_badge(&self) -> Option<(crate::widgets::sky::Sky, bool, String)> {
+        let w = self.weather_report.as_ref()?;
+        let f = crate::widgets::weather::fahrenheit(self.cfg.current.widgets.units, &w.country);
+        Some((w.sky, w.is_day, crate::widgets::weather::degrees(w.now, f)))
+    }
+
     fn refresh_weather(&mut self) {
-        let hwnd = self.tx.hwnd();
-        for p in self.panels.iter_mut() {
-            let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev };
-            p.refresh_weather(&mut ctx);
+        let place = self.cfg.current.widgets.place.trim().to_string();
+        if self.weather_place != place {
+            self.weather_place = place.clone();
+            self.weather_report = None;
+            self.weather_failed = false;
+            self.weather_asked = None;
+        }
+        if place.is_empty() {
+            return;
+        }
+        let keep = std::time::Duration::from_secs(if self.weather_failed { 120 } else { 1800 });
+        if self.weather_asked.is_none_or(|t| t.elapsed() >= keep) {
+            self.weather_asked = Some(std::time::Instant::now());
+            crate::widgets::weather::fetch(place, self.tx.clone());
         }
     }
 
@@ -1415,9 +1439,23 @@ impl App {
             AppEvent::WifiChanged { name, connected } if self.cfg.current.popups.wifi => {
                 self.push_popup(PopupKind::Wifi { name, connected });
             }
+            AppEvent::Weather { ref place, ref answer } => {
+                if *place == self.weather_place {
+                    match answer {
+                        Ok(r) => {
+                            self.weather_report = Some(r.clone());
+                            self.weather_failed = false;
+                        }
+                        Err(_) => self.weather_failed = true,
+                    }
+                    if self.size != SizeClass::Slim {
+                        self.redraw();
+                    }
+                }
+                self.route_to_panels(&e);
+            }
             AppEvent::Media(_)
             | AppEvent::Lyrics { .. }
-            | AppEvent::Weather { .. }
             | AppEvent::TimerEnded(_)
             | AppEvent::ReminderDue
             | AppEvent::CalendarsChanged
@@ -1536,6 +1574,7 @@ impl App {
         self.refresh_monitor();
         self.apply_visibility();
         self.update_sources();
+        self.refresh_weather();
         self.redraw();
     }
 
