@@ -430,10 +430,10 @@ impl Panel for WidgetsPanel {
         Some(TICK_MS)
     }
 
-    fn weather_badge(&self) -> Option<String> {
+    fn weather_badge(&self) -> Option<(crate::widgets::sky::Sky, bool, String)> {
         let w = self.report.as_ref()?;
         let f = weather::fahrenheit(self.units, &w.country);
-        Some(weather::degrees(w.now, f))
+        Some((w.sky, w.is_day, weather::degrees(w.now, f)))
     }
 
     fn refresh_weather(&mut self, ctx: &mut Ctx) {

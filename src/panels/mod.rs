@@ -212,8 +212,8 @@ pub trait Panel {
     fn countdown(&self) -> Option<String> {
         None
     }
-    /// Current weather temperature (e.g. "12°") for the closed island.
-    fn weather_badge(&self) -> Option<String> {
+    /// Current weather (sky, is_day, temp e.g. "3°") for the closed island.
+    fn weather_badge(&self) -> Option<(crate::widgets::sky::Sky, bool, String)> {
         None
     }
     /// Refresh weather in the background if stale.

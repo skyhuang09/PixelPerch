@@ -305,36 +305,60 @@ fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: Re
     }
 }
 
-/// The closed island with nothing going on: the time, the day + weather (or what is
-/// left of a running timer), and a dot for unread notifications.
+/// The closed island with nothing going on: optional weather icon + temp,
+/// the time, the day (or what is left of a running timer), and a dot for unread notifications.
 fn draw_idle(
     p: &mut Painter,
     area: RectF,
     theme: &crate::config::Theme,
     dot: Option<crate::panels::StripIndicator>,
     countdown: Option<String>,
-    weather: Option<String>,
+    weather: Option<(crate::widgets::sky::Sky, bool, String)>,
 ) {
     let time = clock::clock_text().0;
     let soft_color = if countdown.is_some() { theme.accent } else { theme.subtext };
-    let day = countdown.unwrap_or_else(|| match weather {
-        Some(w) => format!("{} · {w}", clock::day_text()),
-        None => clock::day_text(),
-    });
+    let day = countdown.unwrap_or_else(clock::day_text);
     let bold = TextStyle { size: IDLE_TEXT, weight: 600, color: theme.text, ..TextStyle::default() };
     let soft = TextStyle { size: IDLE_TEXT, color: soft_color, ..TextStyle::default() };
+    let w_style = TextStyle { size: IDLE_TEXT, weight: 500, color: theme.text, ..TextStyle::default() };
     let mark = match &dot {
         Some(d) => indicator_width(p, d, 12.0) + 2.0,
         None => 0.0,
     };
     let width = |p: &mut Painter, s: &str, st: &TextStyle| p.text_width(s, st).ceil() + 1.0;
-    let (tw, dw) = (width(p, &time, &bold), width(p, &day, &soft));
+    let icon_base: f32 = 15.0;
+    let icon_gap_base: f32 = 3.0;
+    let (ww_base, wgap_base) = match &weather {
+        Some((_, _, t)) => (icon_base + icon_gap_base + width(p, t, &w_style), IDLE_GAP),
+        None => (0.0, 0.0),
+    };
+    let (tw_base, dw_base) = (width(p, &time, &bold), width(p, &day, &soft));
     // Longer words in some languages: smaller, then without the day (#47).
-    let (k, show_day) = idle_fit(area.w, tw, dw, mark);
-    let (bold, soft) = (TextStyle { size: IDLE_TEXT * k, ..bold }, TextStyle { size: IDLE_TEXT * k, ..soft });
+    let (k, show_day) = idle_fit(area.w, ww_base + wgap_base + tw_base, dw_base, mark);
+    let (bold, soft, w_style) = (
+        TextStyle { size: IDLE_TEXT * k, ..bold },
+        TextStyle { size: IDLE_TEXT * k, ..soft },
+        TextStyle { size: IDLE_TEXT * k, ..w_style },
+    );
+    let icon_s = icon_base * k;
+    let icon_gap = icon_gap_base * k;
+    let (ww, wgap, wt_w) = match &weather {
+        Some((_, _, t)) => {
+            let wt = width(p, t, &w_style);
+            (icon_s + icon_gap + wt, IDLE_GAP * k, wt)
+        }
+        None => (0.0, 0.0, 0.0),
+    };
     let tw = width(p, &time, &bold);
     let (gap, dw) = if show_day { (IDLE_GAP * k, width(p, &day, &soft)) } else { (0.0, 0.0) };
-    let x = area.x + ((area.w - tw - gap - dw - mark) / 2.0).max(IDLE_PAD);
+    let total = ww + wgap + tw + gap + dw + mark;
+    let mut x = area.x + ((area.w - total) / 2.0).max(IDLE_PAD);
+    if let Some((sky, is_day, ref t)) = weather {
+        let ir = RectF { x, y: area.y + (area.h - icon_s) / 2.0, w: icon_s, h: icon_s };
+        crate::widgets::sky::draw(p, ir, sky, is_day);
+        p.text(t, RectF { x: x + icon_s + icon_gap, y: area.y, w: wt_w, h: area.h }, &w_style);
+        x += ww + wgap;
+    }
     p.text(&time, RectF { x, y: area.y, w: tw, h: area.h }, &bold);
     if show_day {
         p.text(&day, RectF { x: x + tw + gap, y: area.y, w: dw, h: area.h }, &soft);
@@ -2579,6 +2603,6 @@ mod tests {
     #[ignore = "a picture for the README"]
     fn picture_closed() {
         let theme = crate::config::Theme::default();
-        crate::ui::painter::shot::clear("closed", 196, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 196.0, h: 30.0 }, &theme, None, None, None));
+        crate::ui::painter::shot::clear("closed", 218, 30, |p| draw_idle(p, RectF { x: 0.0, y: 0.0, w: 218.0, h: 30.0 }, &theme, None, None, None));
     }
 }
