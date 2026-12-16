@@ -154,6 +154,14 @@ impl Recent {
         self.persist();
     }
 
+    pub fn move_pin(&mut self, from: usize, to: usize) {
+        if from < self.pinned.len() && to < self.pinned.len() && from != to {
+            let item = self.pinned.remove(from);
+            self.pinned.insert(to, item);
+            self.persist();
+        }
+    }
+
     pub fn forget(&mut self, t: &Target) {
         self.list.retain(|f| f.target != *t);
         self.persist();

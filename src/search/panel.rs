@@ -101,6 +101,10 @@ pub struct SearchPanel {
     icons_asked: HashSet<String>,
     shell: Option<Shell>,
     index: Option<Files>,
+    /// Drawn (tile_rect, unpin_rect) for each pinned tile, for drag-to-reorder.
+    pin_rects: Vec<(RectF, RectF)>,
+    /// Active drag on a pinned tile: (current_index, start_x, start_y, moved).
+    pin_drag: Option<(usize, f32, f32, bool)>,
 }
 
 fn faint(c: Rgba, a: u8) -> Rgba {
@@ -322,7 +326,8 @@ impl SearchPanel {
         }
     }
 
-    fn draw_pinned(&self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) -> f32 {
+    fn draw_pinned(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) -> f32 {
+        self.pin_rects.clear();
         let pinned = self.recent.pinned();
         if pinned.is_empty() {
             return 0.0;
@@ -340,6 +345,7 @@ impl SearchPanel {
         let shown = pinned.len().min(cols * max_rows);
         let used_rows = shown.div_ceil(cols);
         let label_st = TextStyle { size: 10.0, color: theme.text, align: Align::Center, ..TextStyle::default() };
+        let dragging_idx = self.pin_drag.and_then(|(idx, _, _, moved)| moved.then_some(idx));
         for (i, f) in pinned.iter().take(shown).enumerate() {
             let (row, col) = (i / cols, i % cols);
             let r = RectF {
@@ -348,7 +354,8 @@ impl SearchPanel {
                 w: PIN_TILE_W,
                 h: PIN_TILE_H,
             };
-            p.round_rect(r, 9.0, faint(theme.text, 0x10));
+            let bg = if dragging_idx == Some(i) { faint(theme.accent, 0x40) } else { faint(theme.text, 0x10) };
+            p.round_rect(r, 9.0, bg);
             let icon = RectF { x: r.x + (r.w - PIN_ICON) / 2.0, y: r.y + 5.0, w: PIN_ICON, h: PIN_ICON };
             match icon_of(&f.target).and_then(|of| self.icons.get(&of)) {
                 Some(bmp) => p.scaled_image(bmp, icon),
@@ -359,6 +366,7 @@ impl SearchPanel {
             let unpin = RectF { x: r.x + r.w - 14.0, y: r.y, w: 14.0, h: 14.0 };
             p.icon(GLYPH_FORGET, unpin, 7.0, faint(theme.subtext, 0x99));
             hits.push(HitRegion { rect: unpin, action: Action::Search(SearchAction::Unpin(i)), drag: false });
+            self.pin_rects.push((r, unpin));
         }
         PIN_HEAD + used_rows as f32 * PIN_TILE_H + (used_rows.saturating_sub(1)) as f32 * PIN_GAP + 6.0
     }
@@ -422,6 +430,8 @@ impl Panel for SearchPanel {
 
     fn on_close(&mut self, _ctx: &mut Ctx) {
         self.field.release();
+        self.pin_drag = None;
+        self.pin_rects.clear();
         self.field.text.clear();
         self.files.clear();
         self.found.clear();
@@ -496,6 +506,48 @@ impl Panel for SearchPanel {
             SearchAction::ForgetAll => {
                 self.recent.clear();
                 self.refresh();
+            }
+        }
+        true
+    }
+
+    fn on_press(&mut self, x: f32, y: f32, _ctx: &mut Ctx) -> bool {
+        if !self.shows_recent() {
+            return false;
+        }
+        for (i, (tile, unpin)) in self.pin_rects.iter().enumerate() {
+            if tile.contains(x, y) && !unpin.contains(x, y) {
+                self.pin_drag = Some((i, x, y, false));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn on_press_move(&mut self, x: f32, y: f32) {
+        let Some((mut idx, sx, sy, mut moved)) = self.pin_drag else { return };
+        if !moved && (x - sx).abs().max((y - sy).abs()) >= 6.0 {
+            moved = true;
+        }
+        if moved {
+            if let Some(target) = self.pin_rects.iter().position(|(tile, _)| tile.contains(x, y)) {
+                if target != idx {
+                    self.recent.move_pin(idx, target);
+                    idx = target;
+                }
+            }
+        }
+        self.pin_drag = Some((idx, sx, sy, moved));
+    }
+
+    fn on_press_end(&mut self, let_go: bool, ctx: &mut Ctx) -> bool {
+        let Some((idx, _, _, moved)) = self.pin_drag.take() else { return false };
+        if let_go && !moved {
+            if let Some(f) = self.recent.pinned().get(idx).cloned() {
+                if open(&f.target) {
+                    self.field.let_go();
+                    ctx.tx.send(AppEvent::CloseIsland);
+                }
             }
         }
         true
