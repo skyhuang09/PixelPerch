@@ -35,6 +35,12 @@ const RECENT_ROW: f32 = 26.0;
 const COLUMNS: usize = 2;
 const COLUMN_GAP: f32 = 12.0;
 const FORGET_W: f32 = 24.0;
+const PIN_BTN_W: f32 = 22.0;
+const PIN_TILE_W: f32 = 48.0;
+const PIN_TILE_H: f32 = 44.0;
+const PIN_GAP: f32 = 6.0;
+const PIN_ICON: f32 = 20.0;
+const PIN_HEAD: f32 = 18.0;
 const ICON: f32 = 18.0;
 /// Icons are kept at this size (px) and drawn smaller.
 const ICON_PX: i32 = 32;
@@ -51,6 +57,7 @@ const GLYPH_WEB: char = '\u{E774}';
 const GLYPH_FORGET: char = '\u{E711}';
 const GLYPH_FOLDER: char = '\u{E838}';
 const GLYPH_SUM: char = '\u{E8EF}';
+const GLYPH_PIN: char = '\u{E718}';
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchAction {
@@ -59,6 +66,12 @@ pub enum SearchAction {
     Open(usize),
     /// Open the folder a file is in.
     Show(usize),
+    /// Pin/unpin an item from results or recent.
+    Pin(usize),
+    /// Open a pinned item.
+    OpenPinned(usize),
+    /// Remove a pinned item.
+    Unpin(usize),
     /// Take one, or all, off what was opened before.
     Forget(usize),
     ForgetAll,
@@ -197,7 +210,7 @@ impl SearchPanel {
         self.failed = false;
         // The same result stays selected when better ones come in above it.
         let was = self.found.get(self.selected).filter(|_| self.selected > 0).cloned();
-        self.found = if self.shows_recent() { self.recent.list().to_vec() } else { rank(&self.apps, &self.files, &self.field.text) };
+        self.found = if self.shows_recent() { self.recent.unpinned_list() } else { rank(&self.apps, &self.files, &self.field.text) };
         self.selected = was.and_then(|w| self.found.iter().position(|f| *f == w)).unwrap_or(0);
         self.top = scrolled(0, self.selected, self.rows.max(1), self.found.len());
         self.want_icons();
@@ -214,7 +227,7 @@ impl SearchPanel {
             self.icons.clear();
             self.icons_asked.clear();
         }
-        for of in self.found.iter().filter_map(|f| icon_of(&f.target)) {
+        for of in self.recent.pinned().iter().chain(self.found.iter()).filter_map(|f| icon_of(&f.target)) {
             if self.icons_asked.insert(of.clone()) {
                 shell.icon(&of, ICON_PX);
             }
@@ -267,6 +280,13 @@ impl SearchPanel {
         let x = self.draw_icon(p, r, f);
         hits.push(HitRegion { rect: r, action: Action::Search(SearchAction::Open(i)), drag: false });
         let mut right = r.x + r.w - 10.0;
+        if here && !matches!(f.target, Target::Answer(_)) {
+            let pb = RectF { x: right - PIN_BTN_W + 4.0, y: r.y, w: PIN_BTN_W, h: r.h };
+            let pin_c = if self.recent.is_pinned(&f.target) { theme.accent } else { theme.subtext };
+            p.icon(GLYPH_PIN, pb, 11.0, pin_c);
+            hits.push(HitRegion { rect: pb, action: Action::Search(SearchAction::Pin(i)), drag: false });
+            right = pb.x - 2.0;
+        }
         if here && matches!(f.target, Target::File(_)) {
             let b = RectF { x: right - SHOW_W + 4.0, y: r.y, w: SHOW_W, h: r.h };
             p.icon(GLYPH_FOLDER, b, 13.0, theme.text);
@@ -302,6 +322,47 @@ impl SearchPanel {
         }
     }
 
+    fn draw_pinned(&self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) -> f32 {
+        let pinned = self.recent.pinned();
+        if pinned.is_empty() {
+            return 0.0;
+        }
+        let theme = p.theme.clone();
+        let head = RectF { x: area.x + 9.0, y: area.y, w: area.w - 18.0, h: PIN_HEAD };
+        let st = TextStyle { size: 11.5, weight: 600, color: theme.subtext, ..TextStyle::default() };
+        p.text("固定", head, &st);
+        let cols = (((area.w + PIN_GAP) / (PIN_TILE_W + PIN_GAP)).floor() as usize).max(1);
+        let max_rows = if self.found.is_empty() {
+            (((area.h - PIN_HEAD + PIN_GAP) / (PIN_TILE_H + PIN_GAP)).floor() as usize).max(1)
+        } else {
+            (((area.h - PIN_HEAD - RECENT_HEAD - RECENT_ROW) / (PIN_TILE_H + PIN_GAP)).floor() as usize).clamp(1, 2)
+        };
+        let shown = pinned.len().min(cols * max_rows);
+        let used_rows = shown.div_ceil(cols);
+        let label_st = TextStyle { size: 10.0, color: theme.text, align: Align::Center, ..TextStyle::default() };
+        for (i, f) in pinned.iter().take(shown).enumerate() {
+            let (row, col) = (i / cols, i % cols);
+            let r = RectF {
+                x: area.x + col as f32 * (PIN_TILE_W + PIN_GAP),
+                y: area.y + PIN_HEAD + row as f32 * (PIN_TILE_H + PIN_GAP),
+                w: PIN_TILE_W,
+                h: PIN_TILE_H,
+            };
+            p.round_rect(r, 9.0, faint(theme.text, 0x10));
+            let icon = RectF { x: r.x + (r.w - PIN_ICON) / 2.0, y: r.y + 5.0, w: PIN_ICON, h: PIN_ICON };
+            match icon_of(&f.target).and_then(|of| self.icons.get(&of)) {
+                Some(bmp) => p.scaled_image(bmp, icon),
+                None => p.icon(glyph_of(&f.target), icon, 15.0, theme.subtext),
+            }
+            p.text(f.shown_name(), RectF { x: r.x + 2.0, y: r.y + PIN_ICON + 7.0, w: r.w - 4.0, h: 14.0 }, &label_st);
+            hits.push(HitRegion { rect: r, action: Action::Search(SearchAction::OpenPinned(i)), drag: false });
+            let unpin = RectF { x: r.x + r.w - 14.0, y: r.y, w: 14.0, h: 14.0 };
+            p.icon(GLYPH_FORGET, unpin, 7.0, faint(theme.subtext, 0x99));
+            hits.push(HitRegion { rect: unpin, action: Action::Search(SearchAction::Unpin(i)), drag: false });
+        }
+        PIN_HEAD + used_rows as f32 * PIN_TILE_H + (used_rows.saturating_sub(1)) as f32 * PIN_GAP + 6.0
+    }
+
     fn draw_recent_row(&self, p: &mut Painter, r: RectF, i: usize, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
         let f = &self.found[i];
@@ -311,11 +372,14 @@ impl SearchPanel {
         }
         let x = self.draw_icon(p, r, f);
         let forget = RectF { x: r.x + r.w - FORGET_W - 4.0, w: FORGET_W, ..r };
+        let pin = RectF { x: forget.x - PIN_BTN_W, w: PIN_BTN_W, ..r };
+        p.icon(GLYPH_PIN, pin, 10.5, theme.subtext);
         p.icon(GLYPH_FORGET, forget, 9.0, theme.subtext);
         let st = TextStyle { size: 13.0, color: theme.text, ..TextStyle::default() };
         let name = if here && self.failed { tr("Couldn't be opened") } else { f.shown_name() };
-        p.text(name, RectF { x, w: forget.x - x - 4.0, ..r }, &st);
+        p.text(name, RectF { x, w: pin.x - x - 4.0, ..r }, &st);
         hits.push(HitRegion { rect: r, action: Action::Search(SearchAction::Open(i)), drag: false });
+        hits.push(HitRegion { rect: pin, action: Action::Search(SearchAction::Pin(i)), drag: false });
         hits.push(HitRegion { rect: forget, action: Action::Search(SearchAction::Forget(i)), drag: false });
     }
 
@@ -375,9 +439,15 @@ impl Panel for SearchPanel {
         self.field.draw(p, RectF { x: bar.x + 40.0, w: bar.w - 56.0, ..bar }, tr("Search"), 14.0);
         hits.push(HitRegion { rect: bar, action: Action::Search(SearchAction::Focus), drag: false });
         let list = RectF { y: area.y + FIELD_H + FIELD_GAP, h: area.h - FIELD_H - FIELD_GAP, ..area };
-        if self.shows_recent() && !self.found.is_empty() {
-            self.rows = recent_fit(list.h - RECENT_HEAD).0;
-            self.draw_recent(p, list, hits);
+        if self.shows_recent() && (!self.recent.pinned().is_empty() || !self.found.is_empty()) {
+            let used = self.draw_pinned(p, list, hits);
+            let rest = RectF { y: list.y + used, h: (list.h - used).max(0.0), ..list };
+            if !self.found.is_empty() && rest.h >= RECENT_HEAD + RECENT_ROW {
+                self.rows = recent_fit(rest.h - RECENT_HEAD).0;
+                self.draw_recent(p, rest, hits);
+            } else {
+                self.rows = 1;
+            }
             return;
         }
         self.rows = ((list.h / ROW_H).floor() as usize).max(1);
@@ -397,6 +467,26 @@ impl Panel for SearchPanel {
             SearchAction::Focus => self.field.focus(ctx.hwnd),
             SearchAction::Open(i) => self.run(*i, false, ctx),
             SearchAction::Show(i) => self.run(*i, true, ctx),
+            SearchAction::Pin(i) => {
+                if let Some(f) = self.found.get(*i).cloned() {
+                    self.recent.toggle_pin(&f);
+                    self.refresh();
+                }
+            }
+            SearchAction::OpenPinned(i) => {
+                if let Some(f) = self.recent.pinned().get(*i).cloned() {
+                    if open(&f.target) {
+                        self.field.let_go();
+                        ctx.tx.send(AppEvent::CloseIsland);
+                    }
+                }
+            }
+            SearchAction::Unpin(i) => {
+                if let Some(f) = self.recent.pinned().get(*i).cloned() {
+                    self.recent.unpin(&f.target);
+                    self.refresh();
+                }
+            }
             SearchAction::Forget(i) => {
                 if let Some(f) = self.found.get(*i) {
                     self.recent.forget(&f.target);

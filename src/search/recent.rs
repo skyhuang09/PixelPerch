@@ -11,6 +11,16 @@ use crate::kept;
 use crate::log;
 
 pub const MOST: usize = 10;
+pub const MOST_PINNED: usize = 20;
+
+/// Stored format on disk (keeps backward compatibility with plain `Vec<Entry>`).
+#[derive(Serialize, Deserialize, Default)]
+struct Store {
+    #[serde(default)]
+    pinned: Vec<Entry>,
+    #[serde(default)]
+    recent: Vec<Entry>,
+}
 
 /// A result as it is in the file.
 #[derive(Serialize, Deserialize)]
@@ -67,6 +77,7 @@ fn with(list: &[Found], f: &Found) -> Vec<Found> {
 
 #[derive(Default)]
 pub struct Recent {
+    pinned: Vec<Found>,
     list: Vec<Found>,
     /// Where it is kept.
     file: Option<PathBuf>,
@@ -75,44 +86,98 @@ pub struct Recent {
 impl Recent {
     /// A missing or unreadable file is an empty list.
     pub fn load(file: PathBuf) -> Recent {
-        let read = kept::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<Entry>>(&b).ok()).unwrap_or_default();
-        Recent { list: read.into_iter().filter_map(Entry::found).take(MOST).collect(), file: Some(file) }
+        let (pinned, list) = kept::read(&file)
+            .ok()
+            .and_then(|b| {
+                if let Ok(s) = serde_json::from_slice::<Store>(&b) {
+                    Some((
+                        s.pinned.into_iter().filter_map(Entry::found).take(MOST_PINNED).collect(),
+                        s.recent.into_iter().filter_map(Entry::found).take(MOST).collect(),
+                    ))
+                } else if let Ok(v) = serde_json::from_slice::<Vec<Entry>>(&b) {
+                    Some((Vec::new(), v.into_iter().filter_map(Entry::found).take(MOST).collect()))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        Recent { pinned, list, file: Some(file) }
     }
 
     pub fn is_loaded(&self) -> bool {
         self.file.is_some()
     }
 
+    pub fn pinned(&self) -> &[Found] {
+        &self.pinned
+    }
+
+    pub fn is_pinned(&self, t: &Target) -> bool {
+        self.pinned.iter().any(|f| f.target == *t)
+    }
+
     pub fn list(&self) -> &[Found] {
         &self.list
+    }
+
+    /// Recent items excluding already-pinned ones, so they don't show twice.
+    pub fn unpinned_list(&self) -> Vec<Found> {
+        self.list.iter().filter(|f| !self.is_pinned(&f.target)).cloned().collect()
     }
 
     pub fn add(&mut self, f: &Found) {
         if matches!(f.target, Target::Answer(_)) {
             return;
         }
-        self.set(with(&self.list, f));
+        self.list = with(&self.list, f);
+        self.persist();
+    }
+
+    pub fn toggle_pin(&mut self, f: &Found) {
+        if matches!(f.target, Target::Answer(_)) {
+            return;
+        }
+        if let Some(pos) = self.pinned.iter().position(|p| p.target == f.target) {
+            self.pinned.remove(pos);
+        } else if self.pinned.len() < MOST_PINNED {
+            let name = match &f.target {
+                Target::Web(words) => words.clone(),
+                _ => f.name.clone(),
+            };
+            self.pinned.push(Found { name, ..f.clone() });
+        }
+        self.persist();
+    }
+
+    pub fn unpin(&mut self, t: &Target) {
+        self.pinned.retain(|f| f.target != *t);
+        self.persist();
     }
 
     pub fn forget(&mut self, t: &Target) {
-        self.set(self.list.iter().filter(|f| f.target != *t).cloned().collect());
+        self.list.retain(|f| f.target != *t);
+        self.persist();
     }
 
     pub fn clear(&mut self) {
-        self.set(Vec::new());
+        self.list.clear();
+        self.persist();
     }
 
-    fn set(&mut self, list: Vec<Found>) {
-        self.list = list;
+    fn persist(&self) {
         let Some(file) = &self.file else { return };
-        if let Err(e) = save(&self.list, file) {
+        if let Err(e) = save(&self.pinned, &self.list, file) {
             log::debug(&format!("keeping what was searched failed: {e}"));
         }
     }
 }
 
-fn save(list: &[Found], file: &Path) -> io::Result<()> {
-    let json = serde_json::to_vec(&list.iter().filter_map(Entry::of).collect::<Vec<_>>()).map_err(io::Error::other)?;
+fn save(pinned: &[Found], list: &[Found], file: &Path) -> io::Result<()> {
+    let store = Store {
+        pinned: pinned.iter().filter_map(Entry::of).collect(),
+        recent: list.iter().filter_map(Entry::of).collect(),
+    };
+    let json = serde_json::to_vec(&store).map_err(io::Error::other)?;
     kept::write(file, json)
 }
 
