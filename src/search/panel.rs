@@ -36,14 +36,14 @@ const COLUMNS: usize = 2;
 const COLUMN_GAP: f32 = 12.0;
 const FORGET_W: f32 = 24.0;
 const PIN_BTN_W: f32 = 22.0;
-const PIN_TILE_W: f32 = 48.0;
-const PIN_TILE_H: f32 = 44.0;
-const PIN_GAP: f32 = 6.0;
-const PIN_ICON: f32 = 20.0;
-const PIN_HEAD: f32 = 18.0;
+const PIN_TILE_W: f32 = 68.0;
+const PIN_TILE_H: f32 = 66.0;
+const PIN_GAP: f32 = 8.0;
+const PIN_ICON: f32 = 30.0;
+const PIN_HEAD: f32 = 20.0;
 const ICON: f32 = 18.0;
 /// Icons are kept at this size (px) and drawn smaller.
-const ICON_PX: i32 = 32;
+const ICON_PX: i32 = 48;
 const MOST_ICONS: usize = 300;
 const DETAIL_W: f32 = 190.0;
 const SHOW_W: f32 = 26.0;
@@ -337,38 +337,31 @@ impl SearchPanel {
         let st = TextStyle { size: 11.5, weight: 600, color: theme.subtext, ..TextStyle::default() };
         p.text("固定", head, &st);
         let cols = (((area.w + PIN_GAP) / (PIN_TILE_W + PIN_GAP)).floor() as usize).max(1);
-        let max_rows = if self.found.is_empty() {
-            (((area.h - PIN_HEAD + PIN_GAP) / (PIN_TILE_H + PIN_GAP)).floor() as usize).max(1)
-        } else {
-            (((area.h - PIN_HEAD - RECENT_HEAD - RECENT_ROW) / (PIN_TILE_H + PIN_GAP)).floor() as usize).clamp(1, 2)
-        };
-        let shown = pinned.len().min(cols * max_rows);
-        let used_rows = shown.div_ceil(cols);
-        let label_st = TextStyle { size: 10.0, color: theme.text, align: Align::Center, ..TextStyle::default() };
+        let shown = pinned.len().min(cols);
+        let label_st = TextStyle { size: 11.5, color: theme.text, align: Align::Center, ..TextStyle::default() };
         let dragging_idx = self.pin_drag.and_then(|(idx, _, _, moved)| moved.then_some(idx));
         for (i, f) in pinned.iter().take(shown).enumerate() {
-            let (row, col) = (i / cols, i % cols);
             let r = RectF {
-                x: area.x + col as f32 * (PIN_TILE_W + PIN_GAP),
-                y: area.y + PIN_HEAD + row as f32 * (PIN_TILE_H + PIN_GAP),
+                x: area.x + i as f32 * (PIN_TILE_W + PIN_GAP),
+                y: area.y + PIN_HEAD,
                 w: PIN_TILE_W,
                 h: PIN_TILE_H,
             };
             let bg = if dragging_idx == Some(i) { faint(theme.accent, 0x40) } else { faint(theme.text, 0x10) };
-            p.round_rect(r, 9.0, bg);
-            let icon = RectF { x: r.x + (r.w - PIN_ICON) / 2.0, y: r.y + 5.0, w: PIN_ICON, h: PIN_ICON };
+            p.round_rect(r, 11.0, bg);
+            let icon = RectF { x: r.x + (r.w - PIN_ICON) / 2.0, y: r.y + 8.0, w: PIN_ICON, h: PIN_ICON };
             match icon_of(&f.target).and_then(|of| self.icons.get(&of)) {
                 Some(bmp) => p.scaled_image(bmp, icon),
-                None => p.icon(glyph_of(&f.target), icon, 15.0, theme.subtext),
+                None => p.icon(glyph_of(&f.target), icon, 22.0, theme.subtext),
             }
-            p.text(f.shown_name(), RectF { x: r.x + 2.0, y: r.y + PIN_ICON + 7.0, w: r.w - 4.0, h: 14.0 }, &label_st);
+            p.text(f.shown_name(), RectF { x: r.x + 3.0, y: r.y + PIN_ICON + 13.0, w: r.w - 6.0, h: 16.0 }, &label_st);
             hits.push(HitRegion { rect: r, action: Action::Search(SearchAction::OpenPinned(i)), drag: false });
-            let unpin = RectF { x: r.x + r.w - 14.0, y: r.y, w: 14.0, h: 14.0 };
-            p.icon(GLYPH_FORGET, unpin, 7.0, faint(theme.subtext, 0x99));
+            let unpin = RectF { x: r.x + r.w - 16.0, y: r.y, w: 16.0, h: 16.0 };
+            p.icon(GLYPH_FORGET, unpin, 8.0, faint(theme.subtext, 0x99));
             hits.push(HitRegion { rect: unpin, action: Action::Search(SearchAction::Unpin(i)), drag: false });
             self.pin_rects.push((r, unpin));
         }
-        PIN_HEAD + used_rows as f32 * PIN_TILE_H + (used_rows.saturating_sub(1)) as f32 * PIN_GAP + 6.0
+        PIN_HEAD + PIN_TILE_H + 8.0
     }
 
     fn draw_recent_row(&self, p: &mut Painter, r: RectF, i: usize, hits: &mut Vec<HitRegion>) {
