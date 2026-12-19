@@ -87,9 +87,11 @@ impl Host {
         self.save_tray_order();
         self.tray_view.ids.clear();
         self.refresh_tray();
-        self.redraw_tray_bars();
+        if let Some(i) = self.tray_bar() {
+            self.redraw(i);
+        }
         self.refresh_overflow();
-        self.publish_tray_rects_for(None);
+        self.publish_tray_rects();
         true
     }
 

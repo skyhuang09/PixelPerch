@@ -101,7 +101,8 @@ pub fn set_promoted(s: &[IconSetting], guid: Option<u128>, uid: u32, exe: &str, 
 
 fn write_promoted_key(key: &str, val: u32) -> bool {
     let sub = HSTRING::from(format!(r"Control Panel\NotifyIconSettings\{key}"));
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IsPromoted"), REG_DWORD.0, Some((&raw const val).cast()), 4) } == ERROR_SUCCESS
+    let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IsPromoted"), REG_DWORD.0, Some((&raw const val).cast()), 4) };
+    r == ERROR_SUCCESS
 }
 
 fn create_promoted_key(key: &str, guid: Option<u128>, uid: u32, exe: &str, val: u32) -> bool {
@@ -115,7 +116,8 @@ fn create_promoted_key(key: &str, guid: Option<u128>, uid: u32, exe: &str, val: 
         let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("ExecutablePath"), REG_SZ.0, Some(wide.as_ptr().cast()), (wide.len() * 2) as u32) };
         let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("UID"), REG_DWORD.0, Some((&raw const uid).cast()), 4) };
     }
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IsPromoted"), REG_DWORD.0, Some((&raw const val).cast()), 4) } == ERROR_SUCCESS
+    let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IsPromoted"), REG_DWORD.0, Some((&raw const val).cast()), 4) };
+    r == ERROR_SUCCESS
 }
 
 fn synth_key(guid: Option<u128>, uid: u32, exe: &str) -> String {

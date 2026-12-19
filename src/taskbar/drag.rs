@@ -3,15 +3,14 @@
 //! apps and tray icons keep their new order for good; the rest, until they
 //! close.
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_CXDRAG};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, GetWindowRect, SM_CXDRAG};
 
 use super::Host;
 use super::bar::BarHit;
 use super::flyout::FlyoutKind;
 use super::tray::order_key;
-use super::tuck::rect_of;
 use crate::layout::{RectF, RectI};
 
 /// A button held down, and dragged once the pointer has moved enough.
@@ -60,6 +59,12 @@ pub fn tray_order_after_promote(dock: &[String], more: &[String], before: &[Stri
     let away: Vec<String> = before.iter().filter(|k| !all.contains(k)).cloned().collect();
     all.extend(away);
     all
+}
+
+fn rect_of(hwnd: HWND) -> Option<RectI> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    Some(RectI { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
 }
 
 fn cursor_pos() -> (i32, i32) {
@@ -146,8 +151,8 @@ impl Host {
         {
             let (sx, sy) = cursor_pos();
             let in_flyout = fly_rect.is_some_and(|r| rect_contains(r, sx, sy, 0));
-            let scale = self.bars[bar].monitor.scale;
-            let pad = (16.0 * scale).round() as i32;
+            let scale: f32 = self.bars[bar].monitor.scale;
+            let pad = (16.0_f32 * scale).round() as i32;
             if !in_flyout && rect_contains(dock_rect, sx, sy, pad)
                 && let Some(icon) = self.tray_view.more.get(p.icon).cloned()
             {
@@ -248,19 +253,19 @@ impl Host {
         if p.tray {
             if committed && p.bar < self.bars.len() {
                 let (sx, sy) = cursor_pos();
-                let scale = self.bars[p.bar].monitor.scale;
+                let scale: f32 = self.bars[p.bar].monitor.scale;
                 let on_chevron = self.bars[p.bar]
                     .part_on_screen(BarHit::Chevron)
-                    .is_some_and(|r| rect_contains(r, sx, sy, (6.0 * scale).round() as i32));
+                    .is_some_and(|r| rect_contains(r, sx, sy, (6.0_f32 * scale).round() as i32));
                 let on_overflow = self
                     .flyout
                     .as_ref()
                     .filter(|f| f.flyout.kind == FlyoutKind::TrayOverflow)
                     .and_then(|f| rect_of(f.flyout.hwnd))
-                    .is_some_and(|r| rect_contains(r, sx, sy, (8.0 * scale).round() as i32));
+                    .is_some_and(|r| rect_contains(r, sx, sy, (8.0_f32 * scale).round() as i32));
                 let pulled_off = self.bars[p.bar]
                     .dock()
-                    .is_some_and(|r| distance_outside(r, sx, sy) > (48.0 * scale).round() as i32);
+                    .is_some_and(|r| distance_outside(r, sx, sy) > (48.0_f32 * scale).round() as i32);
                 if (on_chevron || on_overflow || pulled_off)
                     && let Some(icon) = self.tray_view.shown.iter().find(|ic| order_key(ic) == p.key).cloned()
                     && self.set_tray_promoted(&icon, false, Some(0))
