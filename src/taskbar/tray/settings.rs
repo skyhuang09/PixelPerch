@@ -3,8 +3,7 @@
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
-    RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_BINARY, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -67,6 +66,74 @@ pub fn is_promoted(s: &[IconSetting], guid: Option<u128>, uid: u32, exe: &str) -
     let by_guid = guid.and_then(|g| s.iter().find(|x| x.guid == Some(g)));
     let by_exe = || s.iter().find(|x| x.exe.eq_ignore_ascii_case(exe) && x.uid.is_none_or(|u| u == uid));
     by_guid.or_else(by_exe).is_some_and(|x| x.promoted)
+}
+
+/// Writes Windows' `IsPromoted` setting for the icon so it stays on the
+/// taskbar (`promoted == true`) or under "^" (`promoted == false`).
+pub fn set_promoted(s: &[IconSetting], guid: Option<u128>, uid: u32, exe: &str, promoted: bool) -> bool {
+    let val = u32::from(promoted);
+    let mut keys: Vec<&str> = Vec::new();
+    if let Some(g) = guid {
+        for x in s.iter().filter(|x| x.guid == Some(g)) {
+            keys.push(&x.key);
+        }
+    }
+    if keys.is_empty() && !exe.is_empty() {
+        for x in s.iter().filter(|x| x.exe.eq_ignore_ascii_case(exe) && x.uid.is_none_or(|u| u == uid)) {
+            keys.push(&x.key);
+        }
+    }
+    if !keys.is_empty() {
+        let mut ok = false;
+        for key in keys {
+            ok |= write_promoted_key(key, val);
+        }
+        return ok;
+    }
+    // No existing entry yet: create one under NotifyIconSettings so Windows
+    // and PixelPerch both remember the choice.
+    if exe.is_empty() && guid.is_none() {
+        return false;
+    }
+    let key = synth_key(guid, uid, exe);
+    create_promoted_key(&key, guid, uid, exe, val)
+}
+
+fn write_promoted_key(key: &str, val: u32) -> bool {
+    let sub = HSTRING::from(format!(r"Control Panel\NotifyIconSettings\{key}"));
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IsPromoted"), REG_DWORD.0, Some((&raw const val).cast()), 4) } == ERROR_SUCCESS
+}
+
+fn create_promoted_key(key: &str, guid: Option<u128>, uid: u32, exe: &str, val: u32) -> bool {
+    let sub = HSTRING::from(format!(r"Control Panel\NotifyIconSettings\{key}"));
+    if let Some(g) = guid {
+        let gb = g.to_le_bytes();
+        let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IconGuid"), REG_BINARY.0, Some(gb.as_ptr().cast()), gb.len() as u32) };
+    }
+    if !exe.is_empty() {
+        let wide: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("ExecutablePath"), REG_SZ.0, Some(wide.as_ptr().cast()), (wide.len() * 2) as u32) };
+        let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("UID"), REG_DWORD.0, Some((&raw const uid).cast()), 4) };
+    }
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &sub, w!("IsPromoted"), REG_DWORD.0, Some((&raw const val).cast()), 4) } == ERROR_SUCCESS
+}
+
+fn synth_key(guid: Option<u128>, uid: u32, exe: &str) -> String {
+    // Stable FNV-1a 64-bit decimal key matching Windows' numeric key format.
+    let mut h: u64 = 0xcbf29ce484222325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    if let Some(g) = guid {
+        feed(&mut h, &g.to_le_bytes());
+    } else {
+        feed(&mut h, exe.to_ascii_lowercase().as_bytes());
+        feed(&mut h, &uid.to_le_bytes());
+    }
+    h.to_string()
 }
 
 /// A GUID as `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`, in the same form the

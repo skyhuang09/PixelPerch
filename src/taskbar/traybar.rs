@@ -73,6 +73,26 @@ impl Host {
         self.refresh_overflow();
     }
 
+    /// Moves a tray icon between the dock (`promoted == true`) and the "^"
+    /// overflow flyout (`promoted == false`), updating Windows' `IsPromoted`
+    /// setting and the saved tray order.
+    pub(super) fn set_tray_promoted(&mut self, icon: &Icon, promoted: bool, insert_at: Option<usize>) -> bool {
+        if !settings::set_promoted(&self.tray_view.settings, guid_of(icon.id), icon.uid, &icon.exe, promoted) {
+            return false;
+        }
+        let keys = |v: &[Icon]| v.iter().map(order_key).collect::<Vec<String>>();
+        let (dock, more) = (keys(&self.tray_view.shown), keys(&self.tray_view.more));
+        let key = order_key(icon);
+        self.cfg.tray_order = super::drag::tray_order_after_promote(&dock, &more, &self.cfg.tray_order, &key, promoted, insert_at);
+        self.save_tray_order();
+        self.tray_view.ids.clear();
+        self.refresh_tray();
+        self.redraw_tray_bars();
+        self.refresh_overflow();
+        self.publish_tray_rects_for(None);
+        true
+    }
+
     /// Windows' choice of icons may have changed (the person was just in
     /// Settings): read it again, and redraw if the dock's icons change.
     pub(super) fn recheck_tray_settings(&mut self) {

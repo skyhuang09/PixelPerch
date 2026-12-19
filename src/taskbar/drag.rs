@@ -3,13 +3,16 @@
 //! apps and tray icons keep their new order for good; the rest, until they
 //! close.
 
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_CXDRAG};
 
 use super::Host;
 use super::bar::BarHit;
+use super::flyout::FlyoutKind;
 use super::tray::order_key;
-use crate::layout::RectF;
+use super::tuck::rect_of;
+use crate::layout::{RectF, RectI};
 
 /// A button held down, and dragged once the pointer has moved enough.
 pub(super) struct Press {
@@ -39,6 +42,42 @@ pub fn tray_order_after(dock: &[String], more: &[String], before: &[String], in_
     let away: Vec<String> = before.iter().filter(|k| !all.contains(k)).cloned().collect();
     all.extend(away);
     all
+}
+
+/// The tray order after moving `key` across zones (between the dock and the
+/// "^" overflow flyout).
+pub fn tray_order_after_promote(dock: &[String], more: &[String], before: &[String], key: &str, promote: bool, insert_at: Option<usize>) -> Vec<String> {
+    let mut dock: Vec<String> = dock.iter().filter(|k| k.as_str() != key).cloned().collect();
+    let mut more: Vec<String> = more.iter().filter(|k| k.as_str() != key).cloned().collect();
+    if promote {
+        let pos = insert_at.unwrap_or(dock.len()).min(dock.len());
+        dock.insert(pos, key.to_string());
+    } else {
+        let pos = insert_at.unwrap_or(0).min(more.len());
+        more.insert(pos, key.to_string());
+    }
+    let mut all = [dock, more].concat();
+    let away: Vec<String> = before.iter().filter(|k| !all.contains(k)).cloned().collect();
+    all.extend(away);
+    all
+}
+
+fn cursor_pos() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+fn rect_contains(r: RectI, x: i32, y: i32, pad: i32) -> bool {
+    x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
+}
+
+fn distance_outside(r: RectI, x: i32, y: i32) -> i32 {
+    let dx = if x < r.left { r.left - x } else if x > r.right { x - r.right } else { 0 };
+    let dy = if y < r.top { r.top - y } else if y > r.bottom { y - r.bottom } else { 0 };
+    dx.max(dy)
 }
 
 /// A press on an icon in the "^" flyout: which, where (px), and whether it
@@ -90,11 +129,36 @@ impl Host {
     }
 
     /// The button came up in the "^" flyout; whether it ends a drag (and so
-    /// isn't a click).
-    pub(super) fn flyout_release(&mut self) -> bool {
-        let Some(_) = self.flyout_press.take().filter(|p| p.dragging) else { return false };
+    /// isn't a click). When `committed` is true and the pointer is dropped on
+    /// the dock, the icon is promoted onto the dock.
+    pub(super) fn flyout_release(&mut self, committed: bool) -> bool {
+        let Some(p) = self.flyout_press.take().filter(|p| p.dragging) else { return false };
         unsafe {
             let _ = ReleaseCapture();
+        }
+        if committed
+            && let Some((bar, fly_rect)) = self
+                .flyout
+                .as_ref()
+                .filter(|f| f.flyout.kind == FlyoutKind::TrayOverflow)
+                .map(|f| (f.bar, rect_of(f.flyout.hwnd)))
+            && let Some(dock_rect) = self.bars.get(bar).and_then(|b| b.dock())
+        {
+            let (sx, sy) = cursor_pos();
+            let in_flyout = fly_rect.is_some_and(|r| rect_contains(r, sx, sy, 0));
+            let scale = self.bars[bar].monitor.scale;
+            let pad = (16.0 * scale).round() as i32;
+            if !in_flyout && rect_contains(dock_rect, sx, sy, pad)
+                && let Some(icon) = self.tray_view.more.get(p.icon).cloned()
+            {
+                let vertical = self.side.is_vertical();
+                let win_rect = rect_of(self.bars[bar].hwnd).unwrap_or(dock_rect);
+                let pos = if vertical { sy - win_rect.top } else { sx - win_rect.left } as f32 / scale;
+                let insert_at = slot_at(&self.bars[bar].parts.tray, pos, vertical);
+                if self.set_tray_promoted(&icon, true, insert_at) {
+                    return true;
+                }
+            }
         }
         self.save_tray_order();
         true
@@ -173,13 +237,37 @@ impl Host {
     }
 
     /// The button came up, or the drag was broken off. Whether it ends a
-    /// drag (and so isn't a click).
-    pub(super) fn end_press(&mut self) -> bool {
+    /// drag (and so isn't a click). When `committed` is true and a tray icon is
+    /// dropped on "^", on the overflow flyout, or pulled well off the dock, it
+    /// is demoted into the overflow flyout.
+    pub(super) fn end_press(&mut self, committed: bool) -> bool {
         let Some(p) = self.press.take().filter(|p| p.dragging) else { return false };
         unsafe {
             let _ = ReleaseCapture();
         }
         if p.tray {
+            if committed && p.bar < self.bars.len() {
+                let (sx, sy) = cursor_pos();
+                let scale = self.bars[p.bar].monitor.scale;
+                let on_chevron = self.bars[p.bar]
+                    .part_on_screen(BarHit::Chevron)
+                    .is_some_and(|r| rect_contains(r, sx, sy, (6.0 * scale).round() as i32));
+                let on_overflow = self
+                    .flyout
+                    .as_ref()
+                    .filter(|f| f.flyout.kind == FlyoutKind::TrayOverflow)
+                    .and_then(|f| rect_of(f.flyout.hwnd))
+                    .is_some_and(|r| rect_contains(r, sx, sy, (8.0 * scale).round() as i32));
+                let pulled_off = self.bars[p.bar]
+                    .dock()
+                    .is_some_and(|r| distance_outside(r, sx, sy) > (48.0 * scale).round() as i32);
+                if (on_chevron || on_overflow || pulled_off)
+                    && let Some(icon) = self.tray_view.shown.iter().find(|ic| order_key(ic) == p.key).cloned()
+                    && self.set_tray_promoted(&icon, false, Some(0))
+                {
+                    return true;
+                }
+            }
             self.save_tray_order();
             return true;
         }
@@ -220,5 +308,15 @@ mod tests {
         assert_eq!(moved(&["a", "b", "c", "d"], 0, 2), ["b", "c", "a", "d"]);
         assert_eq!(moved(&["a", "b", "c", "d"], 3, 1), ["a", "d", "b", "c"]);
         assert_eq!(moved(&["a"], 0, 4), ["a"]);
+    }
+
+    #[test]
+    fn tray_promote_and_demote_update_order_and_keep_away_apps() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (dock, more, before) = (v(&["a", "b"]), v(&["c", "d"]), v(&["gone", "a", "b", "c", "d"]));
+        // Promote "d" to index 1 on the dock.
+        assert_eq!(tray_order_after_promote(&dock, &more, &before, "d", true, Some(1)), v(&["a", "d", "b", "c", "gone"]));
+        // Demote "a" to index 0 in the overflow flyout.
+        assert_eq!(tray_order_after_promote(&dock, &more, &before, "a", false, Some(0)), v(&["b", "a", "c", "d", "gone"]));
     }
 }
