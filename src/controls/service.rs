@@ -217,6 +217,10 @@ struct Devices {
     bt_asked: Option<(String, Instant)>,
     /// A battery search is on its way: no second one on top of it.
     bt_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// The Bluetooth LE devices as last found, by a thread that holds this
+    /// while it looks, and when it was asked.
+    bt_low: Arc<std::sync::Mutex<Vec<BtDevice>>>,
+    bt_low_asked: Option<Instant>,
     /// Pages whose list Windows has given once: opened again, it shows at
     /// once while Windows is asked again (after Bluetooth is turned on that
     /// takes up to half a minute).
@@ -232,13 +236,18 @@ fn battery_after(last: Option<(String, Option<u8>)>, address: String, found: Opt
 
 /// How often a connected device's battery is asked again.
 const BT_BATTERY_SECS: u64 = 60;
+/// How often the LE devices are: whether one is connected comes with it.
+const BT_LOW_SECS: u64 = 10;
 
 impl Devices {
     /// The connected Bluetooth device and its battery when known. The
     /// battery is asked on another thread when the device changes, and
     /// again each minute.
     fn connected_device(&mut self) -> Option<(String, Option<u8>)> {
-        let (address, name) = bluetooth::connected()?;
+        let Some((address, name)) = bluetooth::connected() else {
+            let low = self.low_energy();
+            return bluetooth::pick_low_energy(&low).map(|d| (d.name.clone(), d.battery));
+        };
         let stale = self.bt_asked.as_ref().is_none_or(|(a, at)| *a != address || at.elapsed().as_secs() >= BT_BATTERY_SECS);
         if stale && !self.bt_busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
             self.bt_asked = Some((address.clone(), Instant::now()));
@@ -253,6 +262,22 @@ impl Devices {
         }
         let battery = self.bt_battery.lock().ok().and_then(|s| s.as_ref().filter(|(a, _)| *a == address).and_then(|(_, p)| *p));
         Some((name, battery))
+    }
+
+    /// The Bluetooth LE devices as last found, asked again when that is old.
+    fn low_energy(&mut self) -> Vec<BtDevice> {
+        let stale = self.bt_low_asked.is_none_or(|t| t.elapsed().as_secs() >= BT_LOW_SECS);
+        if stale && Arc::strong_count(&self.bt_low) == 1 {
+            self.bt_low_asked = Some(Instant::now());
+            let slot = self.bt_low.clone();
+            crate::net::spawn("controls-low-energy", move || {
+                let list = bluetooth::low_energy();
+                if let Ok(mut s) = slot.lock() {
+                    *s = list;
+                }
+            });
+        }
+        self.bt_low.lock().map(|l| l.clone()).unwrap_or_default()
     }
 
     fn wifi(&mut self) -> Option<&Arc<Wifi>> {
@@ -398,6 +423,8 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
         bt_battery: Arc::new(std::sync::Mutex::new(None)),
         bt_asked: None,
         bt_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        bt_low: Arc::new(std::sync::Mutex::new(Vec::new())),
+        bt_low_asked: None,
         known: Vec::new(),
     };
     d.brightness = d.display.brightness();

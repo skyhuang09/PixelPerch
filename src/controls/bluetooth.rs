@@ -4,6 +4,8 @@
 //! The list comes from Windows' own record of paired devices (the classic
 //! Bluetooth calls): its device search can take half a minute after
 //! Bluetooth is turned on, and was often late to say a device connected.
+//! Bluetooth LE devices (most mice and keyboards) aren't in that record; they
+//! come from the device tree, which holds their battery too.
 //!
 //! Windows has no public "connect this paired device" call. For audio
 //! devices the Bluetooth audio driver takes a one-shot reconnect or
@@ -30,6 +32,8 @@ pub struct BtDevice {
     pub connected: bool,
     /// Headphones or a speaker: these can be connected from the list.
     pub audio: bool,
+    /// What a Bluetooth LE device says of its battery (percent).
+    pub battery: Option<u8>,
 }
 
 /// Whether a kernel-streaming filter path belongs to the Bluetooth device
@@ -129,7 +133,7 @@ fn paired() -> Vec<(String, String, bool)> {
 /// The connected paired device the tile names (address, name), from
 /// Windows' record: it answers at once.
 pub fn connected() -> Option<(String, String)> {
-    pick_connected(&devices()).map(|d| (d.address.clone(), d.name.clone()))
+    pick_connected(&classic()).map(|d| (d.address.clone(), d.name.clone()))
 }
 
 /// Headphones or a speaker before a mouse or keyboard: theirs is the
@@ -161,6 +165,53 @@ pub fn battery_of(address: &str) -> Option<u8> {
     })
 }
 
+/// Windows' device property for whether a device is connected.
+const CONNECTED_KEY: &str = "{83DA6326-97A6-4088-9453-A1923F573B29} 15";
+
+/// The address in a Bluetooth LE device's id (`BTHLE\Dev_a1b2c3d4e5f6\...`).
+fn low_energy_address(id: &str) -> Option<String> {
+    let id = id.to_ascii_lowercase();
+    let hex = id.strip_prefix("bthle\\dev_")?.get(..12)?;
+    u64::from_str_radix(hex, 16).ok().map(address_text)
+}
+
+/// Paired Bluetooth LE devices with their battery, from the device tree. Not
+/// on the controls' own thread: the first look takes a tenth of a second.
+pub fn low_energy() -> Vec<BtDevice> {
+    let props = windows::Foundation::Collections::IIterable::<HSTRING>::from(vec![HSTRING::from(BATTERY_KEY), HSTRING::from(CONNECTED_KEY)]);
+    let Ok(found) = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+        &HSTRING::from(r#"System.Devices.DeviceInstanceId:~<"BTHLE\DEV_""#),
+        &props,
+        DeviceInformationKind::Device,
+    )
+    .and_then(|op| op.join()) else {
+        return Vec::new();
+    };
+    let value = |d: &DeviceInformation, key: &str| {
+        let v = d.Properties().ok()?.Lookup(&HSTRING::from(key)).ok()?;
+        windows::core::Interface::cast::<windows::Foundation::IPropertyValue>(&v).ok()
+    };
+    found
+        .into_iter()
+        .filter_map(|d| {
+            Some(BtDevice {
+                address: low_energy_address(&d.Id().ok()?.to_string_lossy())?,
+                name: d.Name().ok()?.to_string_lossy(),
+                connected: value(&d, CONNECTED_KEY).and_then(|v| v.GetBoolean().ok()).unwrap_or(false),
+                audio: false,
+                battery: value(&d, BATTERY_KEY).and_then(|v| v.GetUInt8().ok()).filter(|n| *n <= 100),
+            })
+        })
+        .collect()
+}
+
+/// The connected LE device the tile names when no classic one is connected:
+/// one that tells its battery first.
+pub fn pick_low_energy(list: &[BtDevice]) -> Option<&BtDevice> {
+    let on = || list.iter().filter(|d| d.connected);
+    on().find(|d| d.battery.is_some()).or_else(|| on().next())
+}
+
 /// What the Bluetooth tile says: the connected device and its battery, or
 /// just "Bluetooth".
 pub fn tile_label(on: Option<bool>, device: Option<&(String, Option<u8>)>, plain: &str) -> String {
@@ -172,12 +223,25 @@ pub fn tile_label(on: Option<bool>, device: Option<&(String, Option<u8>)>, plain
 }
 
 /// Paired classic Bluetooth devices, connected first.
-pub fn devices() -> Vec<BtDevice> {
+fn classic() -> Vec<BtDevice> {
     let filters = audio_filters();
-    let mut list: Vec<BtDevice> = paired()
+    let list = paired()
         .into_iter()
-        .map(|(address, name, connected)| BtDevice { audio: filters.iter().any(|f| address_in_path(&address, f)), connected, address, name })
+        .map(|(address, name, connected)| BtDevice { audio: filters.iter().any(|f| address_in_path(&address, f)), connected, address, name, battery: None })
         .collect();
+    listed(list, Vec::new())
+}
+
+/// Every paired device, classic and LE, connected first.
+pub fn devices() -> Vec<BtDevice> {
+    listed(classic(), low_energy())
+}
+
+/// Both kinds in one list. Headphones that are paired both ways are there
+/// once, as the classic device, which can be connected from the list.
+fn listed(mut list: Vec<BtDevice>, low: Vec<BtDevice>) -> Vec<BtDevice> {
+    let new: Vec<BtDevice> = low.into_iter().filter(|l| !list.iter().any(|d| d.address == l.address || d.name == l.name)).collect();
+    list.extend(new);
     list.sort_by(|a, b| b.connected.cmp(&a.connected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     list
 }
@@ -238,11 +302,37 @@ mod tests {
 
     #[test]
     fn the_tile_prefers_connected_headphones_to_a_mouse() {
-        let dev = |name: &str, connected, audio| BtDevice { address: String::new(), name: name.into(), connected, audio };
+        let dev = |name: &str, connected, audio| BtDevice { address: String::new(), name: name.into(), connected, audio, battery: None };
         let list = [dev("Mouse", true, false), dev("Buds", true, true), dev("Speaker", false, true)];
         assert_eq!(pick_connected(&list).map(|d| d.name.as_str()), Some("Buds"));
         assert_eq!(pick_connected(&list[..1]).map(|d| d.name.as_str()), Some("Mouse"));
         assert_eq!(pick_connected(&list[2..]), None);
+    }
+
+    #[test]
+    fn a_low_energy_device_id_holds_its_address() {
+        assert_eq!(low_energy_address(r"BTHLE\Dev_a1b2c3d4e5f6\7&1489ab6a&0&a1b2c3d4e5f6").as_deref(), Some("a1:b2:c3:d4:e5:f6"));
+        assert_eq!(low_energy_address(r"BTHENUM\Dev_A1B2C3D4E5F6\7&105bd535&0"), None);
+        assert_eq!(low_energy_address(r"BTHLE\Dev_a1b2"), None);
+    }
+
+    #[test]
+    fn low_energy_mice_are_listed_with_the_classic_devices() {
+        let dev = |address: &str, name: &str, connected, battery| BtDevice { address: address.into(), name: name.into(), connected, audio: false, battery };
+        let classic = vec![dev("aa", "Speaker", false, None), dev("bb", "Buds", false, None)];
+        let low = vec![dev("cc", "Mouse", true, Some(71)), dev("bb", "Buds LE", true, None), dev("dd", "Buds", true, None)];
+        let list = listed(classic, low);
+        assert_eq!(list.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Mouse", "Buds", "Speaker"]);
+        assert_eq!(list[0].battery, Some(71));
+    }
+
+    #[test]
+    fn the_tile_names_a_low_energy_device_that_tells_its_battery() {
+        let dev = |name: &str, connected, battery| BtDevice { address: String::new(), name: name.into(), connected, audio: false, battery };
+        let list = [dev("Away", false, Some(90)), dev("Keyboard", true, None), dev("Mouse", true, Some(71))];
+        assert_eq!(pick_low_energy(&list).map(|d| d.name.as_str()), Some("Mouse"));
+        assert_eq!(pick_low_energy(&list[..2]).map(|d| d.name.as_str()), Some("Keyboard"));
+        assert_eq!(pick_low_energy(&list[..1]), None);
     }
 
     #[test]

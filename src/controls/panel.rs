@@ -128,7 +128,7 @@ fn bt_rows(st: &ControlsState, pending: Option<&str>) -> Vec<DetailRow> {
         .enumerate()
         .map(|(i, d)| {
             // The connected device's battery, when it says.
-            let battery = st.bt_connected.as_ref().filter(|(name, _)| d.connected && *name == d.name).and_then(|(_, pct)| *pct);
+            let battery = d.battery.filter(|_| d.connected).or_else(|| st.bt_connected.as_ref().filter(|(name, _)| d.connected && *name == d.name).and_then(|(_, pct)| *pct));
             let sub = if pending == Some(d.address.as_str()) {
                 tr("Working on it…").to_string()
             } else if let Some(pct) = battery {
@@ -1473,7 +1473,7 @@ mod tests {
     #[test]
     fn a_connected_bluetooth_device_shows_its_battery_beside_connected() {
         use super::super::bluetooth::BtDevice;
-        let dev = |name: &str, connected| BtDevice { address: name.into(), name: name.into(), connected, audio: true };
+        let dev = |name: &str, connected| BtDevice { address: name.into(), name: name.into(), connected, audio: true, battery: None };
         let st = ControlsState { bt_devices: vec![dev("Buds", true), dev("Speaker", false)], bt_connected: Some(("Buds".into(), Some(80))), ..state() };
         let rows = detail_rows(DetailKind::Bluetooth, &st, None);
         assert_eq!(rows[0].sub.as_deref(), Some("Connected \u{00B7} 80%"));
@@ -1481,6 +1481,11 @@ mod tests {
         // Not known yet: just connected.
         let unknown = ControlsState { bt_connected: Some(("Buds".into(), None)), ..st };
         assert_eq!(detail_rows(DetailKind::Bluetooth, &unknown, None)[0].sub.as_deref(), Some("Connected"));
+        // A mouse tells its own, though the tile names the headphones.
+        let mouse = |connected| BtDevice { audio: false, battery: Some(71), ..dev("Mouse", connected) };
+        let both = ControlsState { bt_devices: vec![mouse(true), mouse(false)], ..unknown };
+        let rows = detail_rows(DetailKind::Bluetooth, &both, None);
+        assert_eq!((rows[0].sub.as_deref(), rows[1].sub.as_deref()), (Some("Connected \u{00B7} 71%"), Some("Paired")));
     }
 
     #[test]
