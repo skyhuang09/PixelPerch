@@ -273,7 +273,8 @@ gives it to the exe in its folder.
 - The setup runs in the downloads folder and asks for an administrator, so it
   loads DLLs only from System32 (`build.rs`, `setup::run`). Keep that.
 
-**Updates** (`src/update/`). 20 seconds after the start and then every hour,
+**Updates** (`src/update/`). Off by default in this fork (`general.updates`):
+upstream's build would replace it. When on, 20 seconds after the start and then every hour,
 the app reads `update.json` from the newest GitHub release. It holds
 the version, size, SHA-256 and an ECDSA P-256 signature over all three, checked
 with `res\update-key.txt`. A newer version is fetched, checked, and offered; it

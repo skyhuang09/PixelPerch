@@ -42,6 +42,7 @@ const PIN_TILE_H: f32 = 66.0;
 const PIN_GAP: f32 = 8.0;
 const PIN_ICON: f32 = 30.0;
 const PIN_HEAD: f32 = 20.0;
+const PIN_STEP: f32 = PIN_TILE_W + PIN_GAP;
 const ICON: f32 = 18.0;
 /// Icons are kept at this size (px) and drawn smaller.
 const ICON_PX: i32 = 48;
@@ -122,10 +123,21 @@ pub struct SearchPanel {
     pin_rects: Vec<(RectF, RectF)>,
     /// Active drag on a pinned tile: (current_index, start_x, start_y, moved).
     pin_drag: Option<(usize, f32, f32, bool)>,
+    /// How far the pinned tiles are scrolled sideways (DIP), how far they can
+    /// be, and whether the pointer is over them.
+    pin_scroll: f32,
+    pin_max: f32,
+    over_pins: bool,
 }
 
 fn faint(c: Rgba, a: u8) -> Rgba {
     Rgba(c.0, c.1, c.2, a)
+}
+
+/// The part of `r` that shows between the left and right edges of `view`.
+fn clip_x(r: RectF, view: RectF) -> RectF {
+    let (left, right) = (r.x.max(view.x), (r.x + r.w).min(view.x + view.w));
+    RectF { x: left, w: (right - left).max(0.0), ..r }
 }
 
 /// How many recent rows fit in `room`, and how tall each is so that
@@ -424,6 +436,7 @@ impl SearchPanel {
 
     fn draw_pinned(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) -> f32 {
         self.pin_rects.clear();
+        self.pin_max = 0.0;
         let pinned = self.recent.pinned();
         if pinned.is_empty() {
             return 0.0;
@@ -431,18 +444,30 @@ impl SearchPanel {
         let theme = p.theme.clone();
         let head = RectF { x: area.x + 9.0, y: area.y, w: area.w - 18.0, h: PIN_HEAD };
         let st = TextStyle { size: 11.5, weight: 600, color: theme.subtext, ..TextStyle::default() };
-        p.text("固定", head, &st);
-        let cols = (((area.w + PIN_GAP) / (PIN_TILE_W + PIN_GAP)).floor() as usize).max(1);
-        let shown = pinned.len().min(cols);
+        p.text(tr("Pinned"), head, &st);
+        let strip = RectF { y: area.y + PIN_HEAD, h: PIN_TILE_H + 8.0, ..area };
+        let content = pinned.len() as f32 * PIN_STEP - PIN_GAP;
+        self.pin_max = (content - strip.w).max(0.0);
+        self.pin_scroll = self.pin_scroll.clamp(0.0, self.pin_max);
+        if self.pin_max > 0.0 {
+            crate::ui::scroll::report(strip, self.pin_scroll, content, true, PIN_STEP);
+        }
         let label_st = TextStyle { size: 11.5, color: theme.text, align: Align::Center, ..TextStyle::default() };
         let dragging_idx = self.pin_drag.and_then(|(idx, _, _, moved)| moved.then_some(idx));
-        for (i, f) in pinned.iter().take(shown).enumerate() {
+        p.push_clip(strip);
+        for (i, f) in pinned.iter().enumerate() {
             let r = RectF {
-                x: area.x + i as f32 * (PIN_TILE_W + PIN_GAP),
-                y: area.y + PIN_HEAD,
+                x: strip.x + i as f32 * PIN_STEP - self.pin_scroll,
+                y: strip.y,
                 w: PIN_TILE_W,
                 h: PIN_TILE_H,
             };
+            let unpin = RectF { x: r.x + r.w - 16.0, y: r.y, w: 16.0, h: 16.0 };
+            let (tile_hit, unpin_hit) = (clip_x(r, strip), clip_x(unpin, strip));
+            self.pin_rects.push((tile_hit, unpin_hit));
+            if tile_hit.w <= 0.0 {
+                continue;
+            }
             let bg = if dragging_idx == Some(i) { faint(theme.accent, 0x40) } else { faint(theme.text, 0x10) };
             p.round_rect(r, 11.0, bg);
             let icon = RectF { x: r.x + (r.w - PIN_ICON) / 2.0, y: r.y + 8.0, w: PIN_ICON, h: PIN_ICON };
@@ -451,13 +476,12 @@ impl SearchPanel {
                 None => p.icon(glyph_of(&f.target), icon, 22.0, theme.subtext),
             }
             p.text(f.shown_name(), RectF { x: r.x + 3.0, y: r.y + PIN_ICON + 13.0, w: r.w - 6.0, h: 16.0 }, &label_st);
-            hits.push(HitRegion { rect: r, action: Action::Search(SearchAction::OpenPinned(i)), drag: false });
-            let unpin = RectF { x: r.x + r.w - 16.0, y: r.y, w: 16.0, h: 16.0 };
+            hits.push(HitRegion { rect: tile_hit, action: Action::Search(SearchAction::OpenPinned(i)), drag: false });
             p.icon(GLYPH_FORGET, unpin, 8.0, faint(theme.subtext, 0x99));
-            hits.push(HitRegion { rect: unpin, action: Action::Search(SearchAction::Unpin(i)), drag: false });
-            self.pin_rects.push((r, unpin));
+            hits.push(HitRegion { rect: unpin_hit, action: Action::Search(SearchAction::Unpin(i)), drag: false });
         }
-        PIN_HEAD + PIN_TILE_H + 8.0
+        p.pop_clip();
+        PIN_HEAD + strip.h
     }
 
     fn draw_recent_row(&self, p: &mut Painter, r: RectF, i: usize, hits: &mut Vec<HitRegion>) {
@@ -523,6 +547,8 @@ impl Panel for SearchPanel {
         self.field.release();
         self.pin_drag = None;
         self.pin_rects.clear();
+        self.pin_scroll = 0.0;
+        self.over_pins = false;
         self.field.text.clear();
         self.files.clear();
         self.found.clear();
@@ -697,12 +723,20 @@ impl Panel for SearchPanel {
         true
     }
 
+    fn on_hover(&mut self, x: f32, y: f32) {
+        self.over_pins = self.shows_recent() && self.pin_rects.iter().any(|(tile, _)| tile.contains(x, y));
+    }
+
     fn smooth_wheel(&self) -> bool {
         true
     }
 
     /// The list glides, and the selection stays among the rows on view.
     fn set_scroll(&mut self, offset: f32) {
+        if self.shows_recent() {
+            self.pin_scroll = offset;
+            return;
+        }
         self.scroll = offset;
         if self.found.is_empty() {
             return;
@@ -717,6 +751,11 @@ impl Panel for SearchPanel {
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {
+        if self.over_pins && self.pin_max > 0.0 {
+            let before = self.pin_scroll;
+            self.pin_scroll = (before - delta as f32 / 120.0 * PIN_STEP).clamp(0.0, self.pin_max);
+            return self.pin_scroll != before;
+        }
         // Without animations the wheel moves the selection, a row a notch.
         let key = if delta > 0 { VK_UP } else { VK_DOWN };
         let to = moved(self.selected, key, self.rows, self.found.len());
@@ -848,6 +887,28 @@ mod tests {
         let has = |a: SearchAction| hits.iter().any(|h| matches!(&h.action, Action::Search(b) if *b == a));
         assert!(has(SearchAction::Open(9)) && has(SearchAction::Forget(9)) && has(SearchAction::ForgetAll));
         assert!(hits.iter().all(|h| h.rect.y + h.rect.h <= 198.0));
+    }
+
+    #[test]
+    fn pinned_tiles_past_the_edge_are_scrolled_to() {
+        let mut s = SearchPanel::new();
+        for n in 0..20 {
+            s.recent.toggle_pin(&Found { name: format!("App {n}"), detail: String::new(), target: Target::App(format!("id{n}")) });
+        }
+        s.refresh();
+        let area = RectF { x: 0.0, y: 0.0, w: 528.0, h: 198.0 };
+        let shown = |s: &mut SearchPanel| {
+            let mut hits = Vec::new();
+            crate::ui::painter::shot::take("search-pinned", 528, 198, |p| s.draw(p, area, &mut hits));
+            assert!(hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.x + h.rect.w <= 528.0));
+            hits.iter().filter_map(|h| if let Action::Search(SearchAction::OpenPinned(i)) = h.action { Some(i) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut s), (0..7).collect::<Vec<_>>());
+        s.on_hover(10.0, s.pin_rects[0].0.y + 5.0);
+        assert!(s.on_wheel(-120) && !shown(&mut s).contains(&0), "a notch goes one tile on");
+        s.set_scroll(10_000.0);
+        assert_eq!(shown(&mut s).last(), Some(&19));
+        assert!(!s.on_wheel(-120), "the end");
     }
 
     #[test]

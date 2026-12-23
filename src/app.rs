@@ -1383,7 +1383,6 @@ impl App {
         }
     }
 
-    /// Gives an event to every panel; redraws if any of them changed.
     fn weather_badge(&self) -> Option<(crate::widgets::sky::Sky, bool, String)> {
         let w = self.weather_report.as_ref()?;
         let f = crate::widgets::weather::fahrenheit(self.cfg.current.widgets.units, &w.country);
@@ -1408,6 +1407,7 @@ impl App {
         }
     }
 
+    /// Gives an event to every panel; redraws if any of them changed.
     fn route_to_panels(&mut self, e: &AppEvent) {
         let hwnd = self.tx.hwnd();
         let before = self.panels.iter().find_map(|p| p.live()).map(|l| l.color);
