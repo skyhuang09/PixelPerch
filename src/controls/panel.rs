@@ -307,6 +307,7 @@ const TILE_BTN_MAX_H: f32 = 48.0;
 /// Between the two rows of tiles (the label sits under each button).
 const TILE_ROW_GAP: f32 = 6.0;
 const FOOT_H: f32 = 22.0;
+const FOOT_DOWN: f32 = 8.0;
 /// The button under an empty page's text.
 const HELP_W: f32 = 120.0;
 const HELP_H: f32 = 28.0;
@@ -339,6 +340,7 @@ const GLYPH_APPS: char = '\u{E71D}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_GEAR: char = '\u{E713}';
 const GLYPH_REFRESH: char = '\u{E72C}';
+const GLYPH_MOUSE: char = '\u{E962}';
 const GLYPH_BATTERY_FULL: char = '\u{E83F}';
 const GLYPH_BATTERY_0: u32 = 0xE850;
 const GLYPH_CHARGING_0: u32 = 0xE85A;
@@ -716,15 +718,20 @@ impl ControlsPanel {
     fn draw_footer(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
         let mut x = r.x + 4.0;
-        if let Some((pct, charging)) = st.battery {
-            p.icon(battery_glyph(pct, charging), RectF { x, w: 22.0, ..r }, 13.0, battery_color(charging, &theme));
+        let level = |p: &mut Painter, x: f32, glyph: char, pct: u8, color: Rgba| {
+            p.icon(glyph, RectF { x, w: 22.0, ..r }, 13.0, color);
             let t = TextStyle { size: 12.0, weight: 600, color: theme.text, mono: true, ..TextStyle::default() };
             p.text(&format!("{pct}%"), RectF { x: x + 26.0, w: 44.0, ..r }, &t);
+        };
+        if let Some((pct, charging)) = st.battery {
+            level(p, x, battery_glyph(pct, charging), pct, battery_color(charging, &theme));
             x += 74.0;
         }
         if let Some(e) = &st.error {
             let t = TextStyle { size: 11.0, color: DANGER, ..TextStyle::default() };
             p.text(tr(e), RectF { x, w: r.x + r.w - x - 30.0, ..r }, &t);
+        } else if let Some(pct) = st.mouse_battery {
+            level(p, x, GLYPH_MOUSE, pct, theme.text);
         }
         let gear = RectF { x: r.x + r.w - 26.0, w: 26.0, ..r };
         p.icon(GLYPH_GEAR, gear, 13.0, theme.subtext);
@@ -1046,6 +1053,13 @@ fn left_cards(left: RectF) -> (RectF, RectF) {
     (RectF { h: vol_h, ..left }, RectF { y: left.y + vol_h + GAP, h: left.h - vol_h - GAP, ..left })
 }
 
+/// Where the line under the cards starts. On a low island the brightness
+/// slider reaches into it: then it moves down a little, into the margin.
+fn foot_y(area: RectF, brightness: RectF) -> f32 {
+    let usual = area.y + area.h - FOOT_H;
+    (brightness.y + CARD_PAD + BRIGHTNESS_BODY_H - 3.0).clamp(usual, usual + FOOT_DOWN)
+}
+
 fn heading(p: &mut Painter, card: RectF, icon: RectF, label: &str, value: Option<&str>) {
     let theme = p.theme.clone();
     let row = RectF { x: icon.x + icon.w + 8.0, w: card.x + card.w - icon.x - icon.w - 22.0, ..icon };
@@ -1162,7 +1176,7 @@ impl Panel for ControlsPanel {
             self.draw_volume(p, volume, &st, hits);
             self.draw_brightness(p, brightness, &st, hits);
         }
-        self.draw_footer(p, RectF { y: area.y + area.h - FOOT_H, h: FOOT_H, ..RectF { w: left_w, ..area } }, &st, hits);
+        self.draw_footer(p, RectF { y: foot_y(area, left_cards(left).1), h: FOOT_H, ..RectF { w: left_w, ..area } }, &st, hits);
         self.draw_tiles(p, right, &st, hits);
     }
 
@@ -1473,7 +1487,7 @@ mod tests {
     #[test]
     fn a_connected_bluetooth_device_shows_its_battery_beside_connected() {
         use super::super::bluetooth::BtDevice;
-        let dev = |name: &str, connected| BtDevice { address: name.into(), name: name.into(), connected, audio: true, battery: None };
+        let dev = |name: &str, connected| BtDevice { address: name.into(), name: name.into(), connected, audio: true, battery: None, mouse: false };
         let st = ControlsState { bt_devices: vec![dev("Buds", true), dev("Speaker", false)], bt_connected: Some(("Buds".into(), Some(80))), ..state() };
         let rows = detail_rows(DetailKind::Bluetooth, &st, None);
         assert_eq!(rows[0].sub.as_deref(), Some("Connected \u{00B7} 80%"));
@@ -1586,6 +1600,27 @@ mod tests {
         assert_eq!(b.y + b.h, left.y + left.h);
         // The slider's knob stands out of its bar: it keeps clear of the edge.
         assert!(b.h - BRIGHTNESS_BODY_H >= 2.0 * CARD_PAD, "{}", b.h);
+    }
+
+    #[test]
+    fn the_line_under_the_cards_keeps_clear_of_the_slider_on_a_low_island() {
+        let at = |h: f32| {
+            let area = RectF { x: 0.0, y: 0.0, w: 488.0, h };
+            foot_y(area, left_cards(RectF { h: h - FOOT_H - GAP, ..area }).1) - (h - FOOT_H)
+        };
+        assert_eq!(at(198.0), 0.0, "the default height");
+        assert_eq!(at(138.0), FOOT_DOWN);
+    }
+
+    /// Run with NP_SHOTS set to look at it.
+    #[test]
+    fn a_mouse_battery_beside_the_pc_s_leaves_the_gear_alone() {
+        let mut c = ControlsPanel::new();
+        c.state = Some(ControlsState { battery: Some((81, true)), mouse_battery: Some(78), ..state() });
+        let mut hits = Vec::new();
+        crate::ui::painter::shot::take("controls-mouse", 488, 154, |p| c.draw(p, RectF { x: 0.0, y: 0.0, w: 488.0, h: 138.0 }, &mut hits));
+        let gear = hits.iter().find(|h| matches!(h.action, Action::Ctl(CtlAction::Settings))).unwrap().rect;
+        assert!(gear.x >= 4.0 + 74.0 + 70.0 && gear.y + gear.h <= 154.0, "{gear:?}");
     }
 
     #[test]

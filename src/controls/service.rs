@@ -87,6 +87,8 @@ pub struct ControlsState {
     pub bluetooth: Option<bool>,
     /// The connected device's name and battery, while Bluetooth is on (#36).
     pub bt_connected: Option<(String, Option<u8>)>,
+    /// The battery of a connected Bluetooth LE mouse (percent).
+    pub mouse_battery: Option<u8>,
     pub airplane: Option<bool>,
     pub energy_saver: Option<bool>,
     pub live_captions: bool,
@@ -278,6 +280,10 @@ impl Devices {
             });
         }
         self.bt_low.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    fn mouse_battery(&mut self) -> Option<u8> {
+        self.low_energy().iter().filter(|d| d.connected && d.mouse).find_map(|d| d.battery)
     }
 
     fn wifi(&mut self) -> Option<&Arc<Wifi>> {
@@ -607,6 +613,7 @@ fn read(d: &mut Devices, answered: u64, error: Option<String>) -> ControlsState 
         wifi_name: wifi.filter(|on| *on).and_then(|_| network::wifi_name()),
         bluetooth,
         bt_connected: bluetooth.filter(|on| *on).and_then(|_| d.connected_device()),
+        mouse_battery: bluetooth.filter(|on| *on).and_then(|_| d.mouse_battery()),
         airplane: radios::airplane(),
         energy_saver: system::energy_saver(),
         live_captions: system::live_captions(&mut d.procs),

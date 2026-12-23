@@ -13,7 +13,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
-        run: cargo test --quiet
+        env:
+          NP_SHOTS: ${{ runner.temp }}\shots
+        run: |
+          New-Item -ItemType Directory -Force $env:NP_SHOTS | Out-Null
+          cargo test --quiet
+      - name: Upload test pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-pictures
+          path: ${{ runner.temp }}\shots
   build:
     runs-on: windows-latest
     steps:

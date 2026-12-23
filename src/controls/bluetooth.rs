@@ -34,6 +34,8 @@ pub struct BtDevice {
     pub audio: bool,
     /// What a Bluetooth LE device says of its battery (percent).
     pub battery: Option<u8>,
+    /// A Bluetooth LE mouse.
+    pub mouse: bool,
 }
 
 /// Whether a kernel-streaming filter path belongs to the Bluetooth device
@@ -44,6 +46,7 @@ pub fn address_in_path(address: &str, path: &str) -> bool {
     hex.len() == 12 && (path.contains("bthenum") || path.contains("bthhfenum")) && path.contains(&hex)
 }
 
+const MOUSE_INTERFACE: GUID = GUID::from_u128(0x378de44c_56ef_11d1_bc8c_00a0c91405dd);
 const KSCATEGORY_AUDIO: GUID = GUID::from_u128(0x6994ad04_93ef_11d0_a3cc_00a0c9223196);
 const KSPROPSETID_BT_AUDIO: GUID = GUID::from_u128(0x7fa06c40_b8f6_4c7e_8556_e8c33a12e54d);
 const ONESHOT_RECONNECT: u32 = 0;
@@ -60,13 +63,24 @@ struct KsProperty {
 
 /// Kernel-streaming audio filter paths (headphones and speakers among them).
 fn audio_filters() -> Vec<String> {
+    present(&KSCATEGORY_AUDIO)
+}
+
+/// Whether a mouse's path is that of the LE device with `address`.
+fn is_mouse(address: &str, path: &str) -> bool {
+    let hex = address.replace(':', "");
+    hex.len() == 12 && path.to_ascii_lowercase().contains(&hex)
+}
+
+/// The paths of the devices there are now with an interface of this kind.
+fn present(kind: &GUID) -> Vec<String> {
     unsafe {
         let mut len = 0u32;
-        if CM_Get_Device_Interface_List_SizeW(&mut len, &KSCATEGORY_AUDIO, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+        if CM_Get_Device_Interface_List_SizeW(&mut len, kind, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
             return Vec::new();
         }
         let mut buf = vec![0u16; len as usize];
-        if CM_Get_Device_Interface_ListW(&KSCATEGORY_AUDIO, PCWSTR::null(), &mut buf, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+        if CM_Get_Device_Interface_ListW(kind, PCWSTR::null(), &mut buf, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
             return Vec::new();
         }
         buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
@@ -191,11 +205,14 @@ pub fn low_energy() -> Vec<BtDevice> {
         let v = d.Properties().ok()?.Lookup(&HSTRING::from(key)).ok()?;
         windows::core::Interface::cast::<windows::Foundation::IPropertyValue>(&v).ok()
     };
+    let mice = present(&MOUSE_INTERFACE);
     found
         .into_iter()
         .filter_map(|d| {
+            let address = low_energy_address(&d.Id().ok()?.to_string_lossy())?;
             Some(BtDevice {
-                address: low_energy_address(&d.Id().ok()?.to_string_lossy())?,
+                mouse: mice.iter().any(|m| is_mouse(&address, m)),
+                address,
                 name: d.Name().ok()?.to_string_lossy(),
                 connected: value(&d, CONNECTED_KEY).and_then(|v| v.GetBoolean().ok()).unwrap_or(false),
                 audio: false,
@@ -227,7 +244,7 @@ fn classic() -> Vec<BtDevice> {
     let filters = audio_filters();
     let list = paired()
         .into_iter()
-        .map(|(address, name, connected)| BtDevice { audio: filters.iter().any(|f| address_in_path(&address, f)), connected, address, name, battery: None })
+        .map(|(address, name, connected)| BtDevice { audio: filters.iter().any(|f| address_in_path(&address, f)), connected, address, name, battery: None, mouse: false })
         .collect();
     listed(list, Vec::new())
 }
@@ -302,7 +319,7 @@ mod tests {
 
     #[test]
     fn the_tile_prefers_connected_headphones_to_a_mouse() {
-        let dev = |name: &str, connected, audio| BtDevice { address: String::new(), name: name.into(), connected, audio, battery: None };
+        let dev = |name: &str, connected, audio| BtDevice { address: String::new(), name: name.into(), connected, audio, battery: None, mouse: false };
         let list = [dev("Mouse", true, false), dev("Buds", true, true), dev("Speaker", false, true)];
         assert_eq!(pick_connected(&list).map(|d| d.name.as_str()), Some("Buds"));
         assert_eq!(pick_connected(&list[..1]).map(|d| d.name.as_str()), Some("Mouse"));
@@ -317,8 +334,15 @@ mod tests {
     }
 
     #[test]
+    fn a_low_energy_mouse_is_known_by_its_address() {
+        let path = r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&020b05_PID&1b66_REV&0001_a1b2c3d4e5f6&Col01#9&5eae6a0&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}";
+        assert!(is_mouse("a1:b2:c3:d4:e5:f6", path));
+        assert!(!is_mouse("00:11:22:33:44:55", path) && !is_mouse("", path));
+    }
+
+    #[test]
     fn low_energy_mice_are_listed_with_the_classic_devices() {
-        let dev = |address: &str, name: &str, connected, battery| BtDevice { address: address.into(), name: name.into(), connected, audio: false, battery };
+        let dev = |address: &str, name: &str, connected, battery| BtDevice { address: address.into(), name: name.into(), connected, audio: false, battery, mouse: false };
         let classic = vec![dev("aa", "Speaker", false, None), dev("bb", "Buds", false, None)];
         let low = vec![dev("cc", "Mouse", true, Some(71)), dev("bb", "Buds LE", true, None), dev("dd", "Buds", true, None)];
         let list = listed(classic, low);
@@ -328,7 +352,7 @@ mod tests {
 
     #[test]
     fn the_tile_names_a_low_energy_device_that_tells_its_battery() {
-        let dev = |name: &str, connected, battery| BtDevice { address: String::new(), name: name.into(), connected, audio: false, battery };
+        let dev = |name: &str, connected, battery| BtDevice { address: String::new(), name: name.into(), connected, audio: false, battery, mouse: false };
         let list = [dev("Away", false, Some(90)), dev("Keyboard", true, None), dev("Mouse", true, Some(71))];
         assert_eq!(pick_low_energy(&list).map(|d| d.name.as_str()), Some("Mouse"));
         assert_eq!(pick_low_energy(&list[..2]).map(|d| d.name.as_str()), Some("Keyboard"));
